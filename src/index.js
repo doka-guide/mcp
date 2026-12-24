@@ -16,11 +16,16 @@ const SECTIONS = {
   recipes: 'Рецепты',
 }
 const INDEX_TTL = 60 * 60 * 1000
+const FETCH_TIMEOUT = 10 * 1000
 
-let cache = { at: 0, index: null, failed: [] }
+const sources = new Map()
+let built = { parts: [], index: null, failed: [] }
 
 async function get(url) {
-  const response = await fetch(url, { headers: { 'user-agent': UA } })
+  const response = await fetch(url, {
+    headers: { 'user-agent': UA },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT),
+  })
   if (!response.ok) {
     throw new Error(`${response.status} ${response.statusText} — ${url}`)
   }
@@ -51,8 +56,7 @@ async function loadSection(section) {
   }))
 }
 
-// Полный список материалов с описаниями из шапки. Появился вместе с
-// markdown-версиями, поэтому может не отвечать на старой сборке сайта.
+// Полный список материалов с описаниями из шапки. Заготовок в нём нет
 async function loadDescriptions() {
   const text = await get(`${SITE}/llms-full.txt`)
   const descriptions = new Map()
@@ -71,36 +75,61 @@ async function loadDescriptions() {
   return descriptions
 }
 
-async function loadIndex() {
-  if (cache.index && Date.now() - cache.at < INDEX_TTL) {
-    return cache
+// Помним только удачные ответы: упавший раздел запросим снова при следующем
+// поиске, а не через час. Не ответил повторно — берём прошлый ответ
+async function remember(key, load) {
+  const known = sources.get(key)
+  if (known && Date.now() - known.at < INDEX_TTL) {
+    return known.value
   }
+  try {
+    const value = await load()
+    sources.set(key, { at: Date.now(), value })
+    return value
+  } catch (error) {
+    if (known) {
+      return known.value
+    }
+    throw error
+  }
+}
 
+async function loadIndex() {
   const names = Object.keys(SECTIONS)
   // один упавший раздел не должен гасить поиск по остальным
   const [sections, described] = await Promise.all([
-    Promise.allSettled(names.map(loadSection)),
-    loadDescriptions().catch(() => new Map()),
+    Promise.allSettled(names.map((name) => remember(name, () => loadSection(name)))),
+    remember('descriptions', loadDescriptions).catch(() => null),
   ])
+
+  const parts = [...sections.map((row) => row.value), described]
+  if (built.index && parts.every((part, i) => part === built.parts[i])) {
+    return built
+  }
+
   const items = sections
     .filter((row) => row.status === 'fulfilled')
     .flatMap((row) => row.value)
-    .map((item) => ({ ...item, description: described.get(item.path) || '' }))
+    .map((item) => ({
+      ...item,
+      description: described?.get(item.path) || '',
+      isPlaceholder: Boolean(described?.size) && !described.has(item.path),
+    }))
   const failed = names.filter((_, i) => sections[i].status === 'rejected')
 
   if (!items.length) {
     throw new Error(`Не удалось загрузить индексы Доки: ${sections[0].reason?.message ?? 'причина неизвестна'}`)
   }
 
-  cache = { at: Date.now(), index: buildIndex(items), failed }
-  return cache
+  built = { parts, index: buildIndex(items), failed }
+  return built
 }
 
 function pathToFile(input) {
   const clean = input
     .trim()
-    .replace(/^https?:\/\/doka\.guide/, '')
-    .replace(/^\/+|\/+$/g, '')
+    .replace(/^https?:\/\/(www\.)?doka\.guide/, '')
+    .replace(/[?#].*$/, '')
   const parts = clean.split('/').filter(Boolean)
   if (parts.length < 2 || !SECTIONS[parts[0]]) {
     return null
@@ -123,17 +152,24 @@ server.registerTool(
       section: z.enum(['css', 'html', 'js', 'a11y', 'tools', 'recipes']).optional().describe('Ограничить раздел'),
       limit: z.number().int().min(1).max(20).optional().describe('Сколько материалов вернуть, по умолчанию 8'),
     },
+    annotations: { readOnlyHint: true },
   },
   async ({ query, section, limit = 8 }) => {
     const { index, failed } = await loadIndex()
     const found = search(index, query, { section, limit })
+    // без этого сбой сайта выглядит как «в Доке такого нет»
+    const missed = failed.filter((name) => !section || name === section)
+    const warning = missed.length
+      ? `\n\nРазделы не ответили, поиск по ним не прошёл: ${missed.join(', ')}. Повторите запрос позже.`
+      : ''
 
     if (!found.length) {
-      return { content: [{ type: 'text', text: `В Доке ничего не нашлось по запросу «${query}».` }] }
+      return { content: [{ type: 'text', text: `В Доке ничего не нашлось по запросу «${query}».${warning}` }] }
     }
 
     const lines = found.map(({ item }) => {
-      const head = `- ${item.title} — ${item.sectionName}`
+      const note = item.isPlaceholder ? ' (заготовка: полного текста ещё нет)' : ''
+      const head = `- ${item.title} — ${item.sectionName}${note}`
       const where = `  путь: ${item.path.replace(/^\/|\/$/g, '')}\n  адрес: ${SITE}${item.path}`
       const about = item.summary ? `\n  ${item.summary.slice(0, 300)}` : ''
       return `${head}\n${where}${about}`
@@ -146,7 +182,7 @@ server.registerTool(
           text:
             `Нашлось в Доке (${found.length}):\n\n${lines.join('\n')}\n\n` +
             'Чтобы прочитать материал целиком, вызовите read_doka с полем path.' +
-            (failed.length ? `\n\nРазделы не ответили: ${failed.join(', ')}.` : ''),
+            warning,
         },
       ],
     }
@@ -166,6 +202,7 @@ server.registerTool(
         .string()
         .describe('Путь к материалу: «css/overflow-wrap», «/js/array-map/» или полный адрес страницы на doka.guide'),
     },
+    annotations: { readOnlyHint: true },
   },
   async ({ path }) => {
     const file = pathToFile(path)
@@ -183,10 +220,10 @@ server.registerTool(
 
     // Сначала markdown с сайта, потом исходник в репозитории: так инструмент
     // работает и до того, как платформа начнёт отдавать .md
-    const sources = [`${SITE}/${file}/index.md`, `${RAW}/${file}/index.md`]
+    const urls = [`${SITE}/${file}/index.md`, `${RAW}/${file}/index.md`]
     const problems = []
 
-    for (const url of sources) {
+    for (const url of urls) {
       try {
         const text = await get(url)
         if (text.trimStart().startsWith('<')) {

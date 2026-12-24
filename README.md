@@ -19,6 +19,8 @@
 
 Сервер ничего не хранит и никуда не пишет: только читает публичные адреса
 `doka.guide`. Индекс разделов держится в памяти час.
+Если раздел не ответил, сервер скажет об этом и спросит его снова при
+следующем поиске. Заготовки без полного текста в выдаче помечены.
 
 ## Установка
 
@@ -30,13 +32,28 @@
 claude mcp add doka -- npx -y @doka-guide/mcp
 ```
 
-### Cursor, Windsurf, VS Code
+### Cursor, Windsurf
 
 Добавьте в файл настроек MCP:
 
 ```json
 {
   "mcpServers": {
+    "doka": {
+      "command": "npx",
+      "args": ["-y", "@doka-guide/mcp"]
+    }
+  }
+}
+```
+
+### VS Code
+
+Создайте в проекте файл `.vscode/mcp.json`. Ключ здесь другой — `servers`:
+
+```json
+{
+  "servers": {
     "doka": {
       "command": "npx",
       "args": ["-y", "@doka-guide/mcp"]
