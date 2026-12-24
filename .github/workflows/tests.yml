@@ -1,0 +1,41 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  test:
+    name: Тесты
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Загрузка сервера
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # Нижняя граница из engines: на ней сервер обязан запускаться
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      # Лок-файла в репозитории нет, поэтому CI ставит те же свежие
+      # зависимости, что получит читатель через npx
+      - name: Установка зависимостей
+        run: npm install --no-package-lock
+      - name: Тесты на Node 20
+        run: npm test
+
+      - uses: actions/setup-node@v6
+        if: ${{ !cancelled() }}
+        with:
+          node-version: lts/*
+      - name: Тесты на свежей LTS
+        if: ${{ !cancelled() }}
+        run: npm test
