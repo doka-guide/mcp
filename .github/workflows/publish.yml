@@ -1,0 +1,58 @@
+name: Publish
+
+# Новая версия уходит в npm сама, когда в main попадает новый номер
+# в package.json. Токена нет: npm узнаёт этот воркфлоу по имени файла
+# (trusted publishing), поэтому после переименования публикация сломается,
+# пока новое имя не укажут в настройках пакета на npmjs.com.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - package.json
+  # Повторить публикацию, если npm не ответил
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Проверка
+    if: ${{ github.ref == 'refs/heads/main' }}
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
+  # Зависимости здесь не ставим: право публиковать есть только у этой джобы,
+  # и чужие install-скрипты не должны его получить
+  publish:
+    name: Публикация в npm
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Загрузка сервера
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Публикация новой версии
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          versions=$(npm view "$name" versions --json)
+          if node -e 'process.exit([].concat(JSON.parse(process.argv[1])).includes(process.argv[2]) ? 0 : 1)' "$versions" "$version"; then
+            echo "Версия $version уже в npm, публиковать нечего"
+            exit 0
+          fi
+          npm publish
