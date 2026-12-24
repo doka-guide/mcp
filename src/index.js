@@ -1,12 +1,15 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { buildIndex, search } from './search.js'
 
+const { version } = createRequire(import.meta.url)('../package.json')
+
 const SITE = 'https://doka.guide'
 const RAW = 'https://raw.githubusercontent.com/doka-guide/content/main'
-const UA = 'doka-mcp/0.1 (+https://github.com/doka-guide/mcp)'
+const UA = `doka-mcp/${version} (+https://github.com/doka-guide/mcp)`
 const SECTIONS = {
   css: 'CSS',
   html: 'HTML',
@@ -139,7 +142,7 @@ function pathToFile(input) {
   return `${parts[0]}/${parts[1]}`
 }
 
-const server = new McpServer({ name: 'doka', version: '0.1.0' })
+const server = new McpServer({ name: 'doka', version })
 
 server.registerTool(
   'search_doka',
