@@ -48,6 +48,8 @@ async function loadSection(section) {
     sectionName: SECTIONS[section],
     path: item.path,
     summary: (item.summary || []).join(' ').replace(/\s+/g, ' ').trim(),
+    // старая сборка сайта подзаголовков не отдаёт
+    headings: item.headings || [],
   }))
 }
 
